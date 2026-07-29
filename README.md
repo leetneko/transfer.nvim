@@ -18,7 +18,7 @@ Suitable for small projects where there is no need for CI/CD.
 {
   "coffebar/transfer.nvim",
   lazy = true,
-  cmd = { "TransferInit", "DiffRemote", "TransferUpload", "TransferDownload", "TransferDirDiff", "TransferRepeat" },
+  cmd = { "TransferInit", "DiffRemote", "TransferUpload", "TransferDownload", "TransferDirDiff", "TransferRepeat", "TransferCommit" },
   opts = {},
 },
 ```
@@ -31,6 +31,38 @@ Suitable for small projects where there is no need for CI/CD.
 - `TransferUpload [path]` - upload the given file or directory.
 - `TransferDownload [path]` - download the given file or directory.
 - `TransferDirDiff [path]` - diff the directory with the remote one and display the changed files in the quickfix.
+- `TransferCommit [sha]` - deploy the changes of a single git commit.
+
+### TransferCommit
+
+```vim
+:TransferCommit [sha]
+```
+
+- `sha` - any git revision (`HEAD`, `HEAD~1`, a tag, a branch, a hash).
+
+Without an argument you get a list of the last 50 commits to pick from. The list is
+shown with `vim.ui.select`, so whatever picker you have configured (snacks.picker,
+fzf-lua, telescope, dressing.nvim) displays it with its own fuzzy search. Plain
+Neovim falls back to the built-in numbered prompt.
+
+Missing remote directories are created with a single `mkdir -p` per host before the
+uploads start, since `scp` does not create them.
+
+Uploads send the file from the working tree, so the working tree has to match the
+commit. If any of the commit's files differ from `<sha>`, the command aborts and
+lists them instead of deploying a wrong version. It also aborts if a changed file
+is not covered by any mapping. Files matching `excludedPaths` are listed as skipped.
+
+```vim
+:TransferCommit HEAD~1
+```
+
+```
+live/index.php   |1| upload  ->  scp://myhost//var/www/example.com/index.php
+live/legacy.php  |1| delete  ->  scp://myhost//var/www/example.com/legacy.php
+live/src/.env    |1| skip  (excluded from deployment)
+```
 
 ## Deployment config example
 
@@ -191,7 +223,7 @@ require("which-key").add({
 return {
   "coffebar/transfer.nvim",
   lazy = true,
-  cmd = { "TransferInit", "DiffRemote", "TransferUpload", "TransferDownload", "TransferDirDiff", "TransferRepeat" },
+  cmd = { "TransferInit", "DiffRemote", "TransferUpload", "TransferDownload", "TransferDirDiff", "TransferRepeat", "TransferCommit" },
   opts = {},
   dependencies = { 'folke/snacks.nvim' },
   specs = {
@@ -246,9 +278,9 @@ return {
 
 ## Demo video
 
-https://github.com/coffebar/transfer.nvim/assets/3100053/32cb642a-9040-47dd-a661-4058869c79f1
+<https://github.com/coffebar/transfer.nvim/assets/3100053/32cb642a-9040-47dd-a661-4058869c79f1>
 
-## Not tested or not working:
+## Not tested or not working
 
 - Windows paths;
 
@@ -264,4 +296,3 @@ Follow the Conventional Commits specification for commit naming.
 
 - [KenN7/vim-arsync](https://github.com/KenN7/vim-arsync)
 - [OscarCreator/rsync.nvim](https://github.com/OscarCreator/rsync.nvim)
-

@@ -7,6 +7,7 @@ Table of Contents                            *transfer.nvim-table-of-contents*
   - Description                      |transfer.nvim-transfer.nvim-description|
   - Install                              |transfer.nvim-transfer.nvim-install|
   - Commands                            |transfer.nvim-transfer.nvim-commands|
+  - TransferCommit                                          |transfer-commit|
   - Deployment config example|transfer.nvim-transfer.nvim-deployment-config-example|
   - Suggested mappings        |transfer.nvim-transfer.nvim-suggested-mappings|
 
@@ -31,7 +32,7 @@ LAZY.NVIM ~
     {
       "coffebar/transfer.nvim",
       lazy = true,
-      cmd = { "TransferInit", "DiffRemote", "TransferUpload", "TransferDownload", "TransferDirDiff", "TransferRepeat" },
+      cmd = { "TransferInit", "DiffRemote", "TransferUpload", "TransferDownload", "TransferDirDiff", "TransferRepeat", "TransferCommit" },
       opts = {},
     },
 <
@@ -46,6 +47,61 @@ COMMANDS                                *transfer.nvim-transfer.nvim-commands*
 - `TransferUpload [path]` - upload the given file or directory.
 - `TransferDownload [path]` - download the given file or directory.
 - `TransferDirDiff [path]` - diff the directory with the remote one and display the changed files in the quickfix.
+- `TransferCommit [sha]` - deploy the changes of a single git commit.
+
+
+TRANSFERCOMMIT                                              *transfer-commit*
+                                                           *:TransferCommit*
+
+>vim
+    :TransferCommit [sha]
+<
+
+- `sha` - any git revision (`HEAD`, `HEAD~1`, a tag, a branch, a hash).
+
+Without an argument you get a list of the last 50 commits to pick from. The
+list is shown with |vim.ui.select()|, so whatever picker you have configured
+(snacks.picker, fzf-lua, telescope, dressing.nvim) displays it with its own
+fuzzy search. Plain Neovim falls back to the built-in numbered prompt.
+
+The changed files are read with
+`git diff-tree --root --no-commit-id --name-status -r -M <sha>` and each one is
+deployed according to its git status:
+
+- `A` (added)    - upload the file to its mapped remote path.
+- `M` (modified) - upload the file to its mapped remote path.
+- `D` (deleted)  - delete the file on the remote.
+- `R` (renamed)  - upload the new path and delete the old one.
+
+Missing remote directories are created with a single `mkdir -p` per host before
+the uploads start, since `scp` does not create them.
+
+Uploads send the file from the working tree, so the working tree has to match
+the commit. If any of the commit's files differ from `<sha>`, the command
+aborts and lists them instead of deploying a wrong version. It also aborts if a
+changed file is not covered by any mapping. Files matching `excludedPaths` are
+listed as skipped.
+
+Before anything is transferred, the planned uploads and deletions are listed in
+the quickfix and confirmed with a `Deploy` / `Cancel` prompt, so even a commit
+touching hundreds of files stays readable and navigable (`<CR>` jumps to a
+file). Cancelling closes the quickfix and transfers nothing.
+
+When the transfers finish you get a summary notification. If any file failed,
+the quickfix is replaced with the failed files so you can go through them one
+by one.
+
+Example - deploy the previous commit:
+
+>vim
+    :TransferCommit HEAD~1
+<
+
+>
+    live/index.php  |1| upload  ->  scp://myhost//var/www/example.com/index.php
+    live/legacy.php |1| delete  ->  scp://myhost//var/www/example.com/legacy.php
+    live/src/.env   |1| skip  (excluded from deployment)
+<
 
 
 DEPLOYMENT CONFIG EXAMPLE*transfer.nvim-transfer.nvim-deployment-config-example*

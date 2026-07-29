@@ -72,12 +72,33 @@ local function build_scp_path(deployment, remote_file)
   return remote_path
 end
 
+-- ask the user for a deployment password
+-- @param deployment table
+-- @param callback function called with the password, or false when cancelled
+-- @return void
+function M.prompt_password(deployment, callback)
+  local function _prompt()
+    vim.ui.input({ prompt = "Password for " .. deployment.host }, function(input)
+      if not input or input == "" then
+        vim.schedule(function()
+          vim.notify("No password was entered, cancelling", vim.log.levels.ERROR)
+          callback(false)
+        end)
+      else
+        callback(input)
+      end
+    end)
+  end
+  vim.defer_fn(_prompt, 500) -- defer to ensure input gets focus
+end
+
 -- build command with sshpass if needed
 -- @param deployment table
 -- @param command table
 -- @param callback function
+-- @param password? string already entered password, to avoid asking again
 -- @return table
-local function build_command(deployment, command, callback)
+local function build_command(deployment, command, callback, password)
   if not deployment.password then
     callback(command)
     return
@@ -102,23 +123,18 @@ local function build_command(deployment, command, callback)
     callback(_command)
   end
 
-  local function _prompt()
-    vim.ui.input({ prompt = "Password for " .. deployment.host }, function(input)
-      if not input or input == "" then
-        vim.schedule(function()
-          vim.notify("No password was entered, cancelling", vim.log.levels.ERROR)
-          callback(false)
-        end)
+  if type(password) == "string" then
+    _build(password)
+  elseif type(deployment.password) == "string" then
+    _build(deployment.password)
+  else
+    M.prompt_password(deployment, function(input)
+      if input == false then
+        callback(false)
       else
         _build(input)
       end
     end)
-  end
-
-  if type(deployment.password) == "string" then
-    _build(deployment.password)
-  else
-    vim.defer_fn(_prompt, 500) -- defer to ensure input gets focus
   end
 end
 
@@ -152,7 +168,8 @@ end
 -- get the remote path for scp
 -- @param local_path string
 -- @param quiet? boolean
--- @return string, table
+-- @return string, table, string reason when no path is found:
+--         "no_config", "excluded" or "unmapped"
 function M.remote_scp_path(local_path, quiet)
   local cwd = vim.loop.cwd()
   local config_file = cwd .. "/.nvim/deployment.lua"
@@ -168,7 +185,7 @@ function M.remote_scp_path(local_path, quiet)
         }
       )
     end
-    return nil, nil
+    return nil, nil, "no_config"
   end
   local deployment_conf = dofile(config_file)
   -- remove cwd from local file path
@@ -227,7 +244,9 @@ function M.remote_scp_path(local_path, quiet)
       end
     end
   end
+  local reason = "excluded"
   if skip_reason == nil then
+    reason = "unmapped"
     skip_reason = "File '" .. local_path .. "'\nis not mapped in deployment config"
   end
   if not quiet then
@@ -237,7 +256,16 @@ function M.remote_scp_path(local_path, quiet)
       timeout = 4000,
     })
   end
-  return nil, nil
+  return nil, nil, reason
+end
+
+-- split scp://[user@]host/file into "[user@]host" and the remote file,
+-- which stays relative to the home dir unless the mapping is absolute
+-- @param remote_path string
+-- @return string, string
+function M.split_scp_path(remote_path)
+  local rest = remote_path:gsub("^scp://", "")
+  return rest:match("^([^/]+)/(.*)$")
 end
 
 -- get the remote path for rsync
@@ -288,9 +316,10 @@ end
 
 -- upload the given file
 -- @param local_path string
--- @param callback? function
+-- @param callback? function called with `true` when the upload succeeded
+-- @param password? string already entered password, to avoid asking again
 -- @return void
-function M.upload_file(local_path, callback)
+function M.upload_file(local_path, callback, password)
   if local_path == nil then
     local_path = vim.fn.expand("%:p")
   else
@@ -299,7 +328,7 @@ function M.upload_file(local_path, callback)
   local remote_path, deployment = M.remote_scp_path(local_path)
   if remote_path == nil then
     if callback then
-      callback()
+      callback(false)
     end
     return
   end
@@ -307,7 +336,9 @@ function M.upload_file(local_path, callback)
   build_command(deployment, { "scp", local_path, remote_path }, function(command)
     if not command then
       if callback then
-        vim.schedule(callback)
+        vim.schedule(function()
+          callback(false)
+        end)
       end
       return
     end
@@ -335,7 +366,9 @@ function M.upload_file(local_path, callback)
       end,
       on_exit = function(_, code, _)
         if callback then
-          vim.schedule(callback)
+          vim.schedule(function()
+            callback(code == 0)
+          end)
         end
 
         if code == 0 then
@@ -357,7 +390,136 @@ function M.upload_file(local_path, callback)
         end
       end,
     })
-  end)
+  end, password)
+end
+
+-- create directories on the remote
+-- scp does not create the parent directory of an uploaded file
+-- @param deployment table
+-- @param dirs table remote directories
+-- @param callback? function called with `true` when they exist
+-- @param password? string already entered password, to avoid asking again
+-- @return void
+function M.make_remote_dirs(deployment, dirs, callback, password)
+  if #dirs == 0 then
+    if callback then
+      callback(true)
+    end
+    return
+  end
+
+  local target = deployment.host
+  if deployment.username then
+    target = deployment.username .. "@" .. target
+  end
+
+  local quoted = {}
+  for _, dir in ipairs(dirs) do
+    table.insert(quoted, vim.fn.shellescape(dir))
+  end
+
+  build_command(deployment, { "ssh", target, "mkdir -p -- " .. table.concat(quoted, " ") }, function(command)
+    if not command then
+      if callback then
+        vim.schedule(function()
+          callback(false)
+        end)
+      end
+      return
+    end
+
+    local stderr = {}
+    vim.fn.jobstart(command, {
+      on_stderr = function(_, data, _)
+        if data == nil or #data == 0 then
+          return
+        end
+        vim.list_extend(stderr, data)
+      end,
+      on_exit = function(_, code, _)
+        if code ~= 0 then
+          vim.notify(table.concat(stderr, "\n"), vim.log.levels.ERROR, {
+            title = "Error creating remote directories",
+            icon = " ",
+            timeout = 4000,
+          })
+        end
+        if callback then
+          vim.schedule(function()
+            callback(code == 0)
+          end)
+        end
+      end,
+    })
+  end, password)
+end
+
+-- delete the remote copy of the given file
+-- @param local_path string
+-- @param callback? function called with `true` when the file was deleted
+-- @param password? string already entered password, to avoid asking again
+-- @return void
+function M.delete_file(local_path, callback, password)
+  local_path = vim.fn.fnamemodify(local_path, ":p")
+  local remote_path, deployment = M.remote_scp_path(local_path)
+  if remote_path == nil then
+    if callback then
+      callback(false)
+    end
+    return
+  end
+
+  local host, remote_file = M.split_scp_path(remote_path)
+  if host == nil then
+    vim.notify("Can't parse remote path: " .. remote_path, vim.log.levels.ERROR)
+    if callback then
+      callback(false)
+    end
+    return
+  end
+
+  -- shellescape quotes the path for the remote shell, jobstart runs no local shell
+  local cmd = { "ssh", host, "rm -f -- " .. vim.fn.shellescape(remote_file) }
+  build_command(deployment, cmd, function(command)
+    if not command then
+      if callback then
+        vim.schedule(function()
+          callback(false)
+        end)
+      end
+      return
+    end
+
+    local stderr = {}
+    vim.fn.jobstart(command, {
+      on_stderr = function(_, data, _)
+        if data == nil or #data == 0 then
+          return
+        end
+        vim.list_extend(stderr, data)
+      end,
+      on_exit = function(_, code, _)
+        if code == 0 then
+          vim.notify(remote_path, vim.log.levels.INFO, {
+            title = "Remote file deleted",
+            icon = " ",
+            timeout = 3000,
+          })
+        else
+          vim.notify(table.concat(stderr, "\n"), vim.log.levels.ERROR, {
+            title = "Error deleting remote file",
+            icon = " ",
+            timeout = 4000,
+          })
+        end
+        if callback then
+          vim.schedule(function()
+            callback(code == 0)
+          end)
+        end
+      end,
+    })
+  end, password)
 end
 
 -- Replace local file with remote copy

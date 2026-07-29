@@ -132,6 +132,22 @@ M.setup = function()
     end
   end, { nargs = "?" })
 
+  -- TransferCommit - deploy the changed files of a single git commit
+  vim.api.nvim_create_user_command("TransferCommit", function(opts)
+    local commit = require("transfer.commit")
+
+    local function deploy(sha)
+      M.recent_command = "TransferCommit " .. sha
+      commit.deploy(sha)
+    end
+
+    if opts.args ~= nil and opts.args ~= "" then
+      deploy(opts.args)
+    else
+      commit.pick_commit(deploy)
+    end
+  end, { nargs = "?" })
+
   -- TransferDirDiff - show changed files between local and remote directory
   vim.api.nvim_create_user_command("TransferDirDiff", function(opts)
     local path
